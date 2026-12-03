@@ -16,7 +16,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gateway"))
 from chatgpt_photo_upload import (
     ChatGPTFile, MAX_BYTES, attach_original, download_image,
-    inspect_image, register_chatgpt_photo_tool, validate_url,
+    inspect_image, register_chatgpt_photo_tool, validate_url, configured_file_hosts,
 )
 
 URL = "https://files.oaiusercontent.com/example?synthetic=1"
@@ -63,6 +63,30 @@ class UploadTests(unittest.TestCase):
         ):
             with self.subTest(url=url), self.assertRaises(ToolError):
                 validate_url(url)
+
+    def test_redacted_url_diagnostics_and_operator_allowlist(self):
+        url = "https://downloads.example.invalid/private?sig=SECRET"
+        with self.assertRaises(ToolError) as error:
+            validate_url(url)
+        self.assertIn("downloads.example.invalid", str(error.exception))
+        self.assertIn("hostname not allowed", str(error.exception))
+        self.assertNotIn("SECRET", str(error.exception))
+        self.assertNotIn("/private", str(error.exception))
+        with patch.dict("os.environ", {"FERRET_CHATGPT_FILE_HOSTS": "downloads.example.invalid"}):
+            hosts = configured_file_hosts()
+            validate_url(url, hosts)
+            validate_url(URL, hosts)
+            with self.assertRaises(ToolError):
+                validate_url("https://downloads.example.invalid.evil.invalid/a", hosts)
+        for value in ("*.example.invalid", "https://example.invalid", "127.0.0.1",
+                      "nas.local", "localhost", "example.invalid:443"):
+            with patch.dict("os.environ", {"FERRET_CHATGPT_FILE_HOSTS": value}):
+                with self.assertRaises(ValueError):
+                    configured_file_hosts()
+        with self.assertRaises(ToolError) as error:
+            validate_url("https://user:SECRET@files.oaiusercontent.com/path")
+        self.assertNotIn("SECRET", str(error.exception))
+        self.assertIn("credentials", str(error.exception))
 
     def test_download_preserves_bytes_and_does_not_send_token(self):
         raw = photo()
