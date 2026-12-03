@@ -83,6 +83,32 @@ These upstream functions delete by ID without an additional name-confirmation
 check. Leave this setting empty for normal use.
 Invalid/unreviewed tool names cause startup to fail safely.
 
+### Direct ChatGPT photo attachments
+
+When `add_photo` is enabled in `FERRET_WRITE_TOOLS` (or `all` is set),
+the gateway also exposes `ferret_add_photo_file`. ChatGPT can pass a user
+attachment through the official `openai/fileParams` metadata instead of
+requiring the model to produce base64. First search for the exact Ferret
+item, then call this tool with the item ID and the selected original file.
+For new items, create the item first after a duplicate check.
+
+The gateway downloads the temporary HTTPS file reference only from
+`files.oaiusercontent.com`, rejects redirects and arbitrary URLs, validates
+JPEG/PNG/WebP bytes (16 MiB, 40 megapixels, single frame), and sends the
+original bytes to the existing Ferret MCP add_photo tool. It never saves
+photos in GitHub or changes previous attachments. A deterministic filename
+based on the image hash avoids repeat uploads through this adapter. It
+checks attachment metadata on the target item; call `ferret_get_photo`
+afterward to verify display. Signed URLs and tokens must not be logged.
+Other MCP clients can keep using the existing base64 `ferret_add_photo`.
+
+After the PR is reviewed, merged and the tested main image is published,
+update the existing Dockge stack and refresh the ChatGPT plugin tool list
+(Scan Tools if available). A real ChatGPT file upload is required to verify
+host-side file parameter support and the download hostname. The current
+adapter rejects any other hostname rather than weakening the URL boundary.
+Keep the existing OAuth keys, `.env` and state volume.
+
 ### Read-only audit of the live Ferret MCP tools
 
 From the existing Dockge stack directory:
