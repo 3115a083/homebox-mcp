@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[1]
-checks = ['request_limits.py', 'photo_upload.py', 'deletion_guards.py',
+checks = ['request_limits.py', 'photo_upload.py', 'chatgpt_photo_upload.py', 'deletion_guards.py',
           'ferret_proxy.py', 'ferret_tool_parity.py', 'attachment_export.py', 'ferret_migration.py', 'ferret_mcp_transport.py', 'care_setup_checks.py',
           'gateway_smoke.py', 'release_contracts.py']
 for check in checks:
