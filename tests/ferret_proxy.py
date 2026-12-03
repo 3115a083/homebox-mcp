@@ -189,6 +189,7 @@ class FerretTests(unittest.TestCase):
                         self.assertEqual('ferret_create_item' in names, expect_item)
                         self.assertEqual('ferret_add_maintenance' in names, expect_legacy)
                         self.assertEqual('ferret_remove' in names, expect_remove)
+                        self.assertEqual('ferret_add_photo_file' in names, enabled_writes == 'all')
 
 
 if __name__ == '__main__':
