@@ -19,6 +19,7 @@ from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.middleware import Middleware as MCPMiddleware
 from fastmcp.exceptions import ToolError
+from chatgpt_photo_upload import register_chatgpt_photo_tool
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
@@ -347,6 +348,8 @@ def build_server():
         url, token, ferret_tools = ferret
         server.mount(create_ferret_proxy(url, token), namespace='ferret')
         exposed_tools.update('ferret_' + name for name in ferret_tools)
+        if 'add_photo' in ferret_tools:
+            exposed_tools.add(register_chatgpt_photo_tool(server, url, token))
     server.add_middleware(ExplicitToolBoundary(exposed_tools))
     server.enable(names=exposed_tools, components={'tool'}, only=True)
     server.disable(components={'resource', 'template', 'prompt'})
