@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import os
 import re
 import warnings
 from urllib.parse import urlsplit
@@ -20,6 +21,19 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 # Intentionally exact: do not allow arbitrary Azure blob hosts or URL redirects.
 FILE_HOSTS = frozenset({"files.oaiusercontent.com"})
+DNS_NAME = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+
+
+def configured_file_hosts() -> frozenset[str]:
+    """Only trusted, exact public download hostnames set by the NAS operator."""
+    extra = {h.strip().lower() for h in
+             os.environ.get("FERRET_CHATGPT_FILE_HOSTS", "").split(",") if h.strip()}
+    for host in extra:
+        if (not DNS_NAME.fullmatch(host) or
+                host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))):
+            raise ValueError("FERRET_CHATGPT_FILE_HOSTS requires exact public DNS hostnames")
+    return FILE_HOSTS | extra
+
 FORMATS = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"),
            "WEBP": ("webp", "image/webp")}
 SAFE_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}\Z")
@@ -34,21 +48,43 @@ class ChatGPTFile(BaseModel):
     file_name: str = Field(default="", max_length=255)
 
 
-def validate_url(url: str) -> None:
+def validate_url(url: str, allowed_hosts: frozenset[str] = FILE_HOSTS) -> None:
+    # Never echo the full URL, credentials, query, path, or malformed input.
+    def reject(reason: str) -> None:
+        raise ToolError("Unsupported ChatGPT file download URL: " + reason)
+
+    if any(ord(c) < 33 or ord(c) == 127 for c in url) or "\\" in url:
+        reject("invalid URL characters")
     try:
         parts = urlsplit(url)
-        if (parts.scheme != "https" or parts.hostname not in FILE_HOSTS
-                or parts.username is not None or parts.password is not None
-                or parts.port not in (None, 443) or not parts.path
-                or parts.fragment or any(ord(c) < 33 or ord(c) == 127 for c in url)
-                or "\\" in url):
-            raise ValueError()
+        port = parts.port
     except ValueError:
-        raise ToolError("Unsupported ChatGPT file download URL; select the file again.") from None
+        reject("malformed URL")
+    if parts.scheme != "https":
+        reject("HTTPS required")
+    if parts.username is not None or parts.password is not None:
+        reject("embedded credentials refused")
+    if port not in (None, 443):
+        reject("nonstandard HTTPS port refused")
+    if parts.fragment or not parts.path:
+        reject("fragment or missing path")
+    host = parts.hostname or ""
+    if not DNS_NAME.fullmatch(host):
+        reject("invalid DNS hostname")
+    if host not in allowed_hosts:
+        reject("hostname not allowed (" + host + ")")
+    # Ensure httpx will use the same validated origin.
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        reject("malformed HTTP URL")
+    if target.scheme != "https" or target.host != host or target.port not in (None, 443):
+        reject("URL parser mismatch")
 
 
-async def download_image(file: ChatGPTFile, *, transport=None) -> bytes:
-    validate_url(file.download_url)
+async def download_image(file: ChatGPTFile, *, transport=None,
+                         allowed_hosts: frozenset[str] = FILE_HOSTS) -> bytes:
+    validate_url(file.download_url, allowed_hosts)
     try:
         async with asyncio.timeout(60):
             async with httpx.AsyncClient(
@@ -58,7 +94,7 @@ async def download_image(file: ChatGPTFile, *, transport=None) -> bytes:
             ) as client:
                 async with client.stream("GET", file.download_url) as response:
                     if response.status_code != 200:
-                        raise ToolError("ChatGPT file download failed; select the file again.")
+                        raise ToolError(f"ChatGPT file download failed (HTTP {response.status_code}); select the file again.")
                     if response.headers.get("content-encoding", "identity").lower() != "identity":
                         raise ToolError("Unexpected encoded file response.")
                     length = response.headers.get("content-length")
@@ -136,6 +172,7 @@ def attach_original(url: str, token: str, item_id: str, raw: bytes, ext: str) ->
 def register_chatgpt_photo_tool(server, url: str, token: str) -> str:
     """Register only when the existing Ferret add_photo permission is enabled."""
     lock = asyncio.Lock()
+    allowed_hosts = configured_file_hosts()
 
     @server.tool(
         name="ferret_add_photo_file",
@@ -154,7 +191,7 @@ def register_chatgpt_photo_tool(server, url: str, token: str) -> str:
         if not SAFE_ID.fullmatch(itemId):
             raise ToolError("Use the exact Ferret item ID.")
         async with lock:
-            raw = await download_image(file)
+            raw = await download_image(file, allowed_hosts=allowed_hosts)
             ext = await asyncio.to_thread(inspect_image, raw, file.mime_type)
             return await asyncio.to_thread(attach_original, url, token, itemId, raw, ext)
 

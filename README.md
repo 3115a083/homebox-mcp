@@ -92,8 +92,11 @@ requiring the model to produce base64. First search for the exact Ferret
 item, then call this tool with the item ID and the selected original file.
 For new items, create the item first after a duplicate check.
 
-The gateway downloads the temporary HTTPS file reference only from
-`files.oaiusercontent.com`, rejects redirects and arbitrary URLs, validates
+By default the gateway downloads temporary HTTPS file references only from
+`files.oaiusercontent.com`. An operator can add exact, independently verified
+public ChatGPT download hostnames via `FERRET_CHATGPT_FILE_HOSTS` in the local
+`.env` (comma-separated DNS names, no wildcards). Never allow arbitrary or
+private services. The gateway rejects redirects and arbitrary URLs, validates
 JPEG/PNG/WebP bytes (16 MiB, 40 megapixels, single frame), and sends the
 original bytes to the existing Ferret MCP add_photo tool. It never saves
 photos in GitHub or changes previous attachments. A deterministic filename
@@ -106,7 +109,11 @@ After the PR is reviewed, merged and the tested main image is published,
 update the existing Dockge stack and refresh the ChatGPT plugin tool list
 (Scan Tools if available). A real ChatGPT file upload is required to verify
 host-side file parameter support and the download hostname. The current
-adapter rejects any other hostname rather than weakening the URL boundary.
+adapter reports the precise URL rejection reason and, for unlisted valid DNS
+names, only the hostname. It never echoes the path, signed query or credentials.
+If the hostname differs, independently verify it is a trusted ChatGPT download
+endpoint before adding it to `FERRET_CHATGPT_FILE_HOSTS` and recreating the
+container. HTTP failures report their status without exposing the URL.
 Keep the existing OAuth keys, `.env` and state volume.
 
 ### Read-only audit of the live Ferret MCP tools
