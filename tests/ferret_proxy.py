@@ -131,6 +131,56 @@ class FerretTests(unittest.TestCase):
                         SimpleNamespace(message=SimpleNamespace(name=name)), AsyncMock())
         asyncio.run(check())
 
+    def test_ferret_calls_share_one_gate_across_clients(self):
+        async def check():
+            guard = ExplicitToolBoundary({'ferret_add_photo_file', 'ferret_update_item', 'ferret_get_item'})
+            started = asyncio.Event()
+            release = asyncio.Event()
+            second_started = asyncio.Event()
+            events = []
+
+            def ctx(name):
+                return SimpleNamespace(message=SimpleNamespace(name=name))
+
+            async def upload(_context):
+                events.append('upload-start')
+                started.set()
+                await release.wait()
+                events.append('upload-end')
+                return 'attachment'
+
+            async def update(_context):
+                events.append('update')
+                second_started.set()
+                return 'updated'
+
+            first = asyncio.create_task(guard.on_call_tool(ctx('ferret_add_photo_file'), upload))
+            await started.wait()
+            second = asyncio.create_task(guard.on_call_tool(ctx('ferret_update_item'), update))
+            await asyncio.sleep(0)
+            self.assertFalse(second_started.is_set())
+            # Disconnect the upload caller while the backend still works.
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertFalse(second_started.is_set())
+            release.set()
+            self.assertEqual(await asyncio.wait_for(second, 2), 'updated')
+            self.assertEqual(events, ['upload-start', 'upload-end', 'update'])
+            self.assertEqual(await guard.on_call_tool(ctx('ferret_get_item'),
+                             AsyncMock(return_value='read')), 'read')
+        asyncio.run(check())
+
+    def test_ferret_gate_releases_after_failure(self):
+        async def check():
+            guard = ExplicitToolBoundary({'ferret_get_item'})
+            ctx = SimpleNamespace(message=SimpleNamespace(name='ferret_get_item'))
+            with self.assertRaises(RuntimeError):
+                await guard.on_call_tool(ctx, AsyncMock(side_effect=RuntimeError('synthetic')))
+            self.assertEqual(await asyncio.wait_for(guard.on_call_tool(
+                ctx, AsyncMock(return_value='ok')), 2), 'ok')
+        asyncio.run(check())
+
     def test_mount_exposes_only_reviewed_tools(self):
         # A synthetic, in-process backend keeps CI independent of Ferret and secrets.
         fake = FastMCP('Synthetic Ferret', mask_error_details=True)

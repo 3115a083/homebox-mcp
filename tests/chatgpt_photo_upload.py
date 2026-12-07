@@ -146,6 +146,33 @@ class UploadTests(unittest.TestCase):
             self.assertTrue(result["alreadyAttached"])
             backend.call.assert_called_once_with("get_item", {"id": ITEM})
 
+    def test_lost_upload_response_is_reconciled_without_replay(self):
+        raw = photo()
+        filename = "chatgpt-" + hashlib.sha256(raw).hexdigest() + ".png"
+        match = {"id": ATTACHMENT, "filename": filename, "kind": "photo"}
+        first = MagicMock()
+        second = MagicMock()
+        first.call.side_effect = [
+            {"id": ITEM, "attachments": []},
+            httpx.ReadTimeout("synthetic lost response"),
+        ]
+        second.call.return_value = {"id": ITEM, "attachments": [match]}
+        with patch("chatgpt_photo_upload.FerretMCP") as factory:
+            factory.return_value.__enter__.side_effect = [first, second]
+            result = attach_original("https://ferret.example.invalid/mcp", "synthetic", ITEM, raw, "png")
+        self.assertEqual(result["attachmentId"], ATTACHMENT)
+        self.assertTrue(result["alreadyAttached"])
+        self.assertEqual([c.args[0] for c in first.call.call_args_list], ["get_item", "add_photo"])
+        second.call.assert_called_once_with("get_item", {"id": ITEM})
+
+    def test_failed_precheck_does_not_write(self):
+        with patch("chatgpt_photo_upload.FerretMCP") as factory:
+            backend = factory.return_value.__enter__.return_value
+            backend.call.side_effect = httpx.ReadTimeout("synthetic")
+            with self.assertRaisesRegex(ToolError, "no upload was started"):
+                attach_original("https://ferret.example.invalid/mcp", "synthetic", ITEM, photo(), "png")
+            backend.call.assert_called_once_with("get_item", {"id": ITEM})
+
     def test_unconfirmed_attachment_fails(self):
         with patch("chatgpt_photo_upload.FerretMCP") as factory:
             backend = factory.return_value.__enter__.return_value

@@ -136,38 +136,52 @@ def inspect_image(raw: bytes, mime_type: str = "") -> str:
 
 def attach_original(url: str, token: str, item_id: str, raw: bytes, ext: str) -> dict:
     filename = "chatgpt-" + hashlib.sha256(raw).hexdigest() + "." + ext
+
+    def find_photo(backend):
+        item = backend.call("get_item", {"id": item_id})
+        if item.get("id") != item_id:
+            raise ValueError("Unexpected item")
+        matches = [a for a in item.get("attachments", [])
+                   if a.get("filename") == filename and a.get("kind") == "photo"
+                   and a.get("id")]
+        if len(matches) > 1:
+            raise ToolError("Multiple matching Ferret attachments; check the item.")
+        return matches[0] if matches else None
+
+    def result(match, already_attached):
+        return {"itemId": item_id, "attachmentId": match["id"],
+                "filename": filename, "bytes": len(raw),
+                "alreadyAttached": already_attached}
+
+    attempted_write = False
     try:
         with FerretMCP(url, token) as backend:
-            # Check target first. Deterministic filenames make retries safe.
-            item = backend.call("get_item", {"id": item_id})
-            if item.get("id") != item_id:
-                raise ValueError("Unexpected item")
-            existing = next((a for a in item.get("attachments", [])
-                             if a.get("filename") == filename and a.get("kind") == "photo"
-                             and a.get("id")), None)
+            existing = find_photo(backend)
             if existing:
-                return {"itemId": item_id, "attachmentId": existing["id"],
-                        "filename": filename, "bytes": len(raw), "alreadyAttached": True}
+                return result(existing, True)
+            attempted_write = True
             uploaded = backend.call("add_photo", {
                 "itemId": item_id, "kind": "photo", "filename": filename,
                 "data": base64.b64encode(raw).decode("ascii"),
             })
-            attachment_id = uploaded.get("attachment")
-            item = backend.call("get_item", {"id": item_id})
-            if item.get("id") != item_id:
-                raise ValueError("Unexpected item")
-            match = next((a for a in item.get("attachments", [])
-                          if a.get("id") == attachment_id and a.get("kind") == "photo"
-                          and a.get("filename") == filename), None)
-            if not attachment_id or not match:
-                raise ToolError("Ferret did not confirm the attachment; check the item before retrying.")
-            return {"itemId": item_id, "attachmentId": attachment_id,
-                    "filename": filename, "bytes": len(raw), "alreadyAttached": False}
-    except ToolError:
-        raise
+            match = find_photo(backend)
+            if not match or match["id"] != uploaded.get("attachment"):
+                raise ValueError("Upload not confirmed")
+            return result(match, False)
     except Exception:
-        raise ToolError("Ferret photo upload or verification failed; check the item before retrying.") from None
-
+        if attempted_write:
+            # The write may have committed even if the HTTP response was lost.
+            # Reconcile by content hash in a fresh session; never replay a write
+            # automatically after an ambiguous failure.
+            try:
+                with FerretMCP(url, token) as backend:
+                    match = find_photo(backend)
+                    if match:
+                        return result(match, True)
+            except Exception:
+                pass
+            raise ToolError("Ferret upload outcome unknown; check the item before retrying.") from None
+        raise ToolError("Ferret photo pre-check failed; no upload was started.") from None
 
 def register_chatgpt_photo_tool(server, url: str, token: str) -> str:
     """Register only when the existing Ferret add_photo permission is enabled."""

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hmac
 import asyncio
+import logging
 import os
 import time
 from pathlib import Path
@@ -119,11 +120,54 @@ def create_ferret_proxy(url: str, token: str):
 class ExplicitToolBoundary(MCPMiddleware):
     def __init__(self, allowed_tools=None):
         self.allowed_tools = TOOLS if allowed_tools is None else frozenset(allowed_tools)
+        # One gateway process serves all ChatGPT sessions. Serialize Ferret
+        # operations, including the complete check/upload/verify transaction
+        # of the local photo tool, against calls to the mounted proxy.
+        self._ferret_lock = asyncio.Lock()
+        self._ferret_tasks = set()
 
     async def on_call_tool(self, context, call_next):
-        if context.message.name not in self.allowed_tools:
+        name = context.message.name
+        if name not in self.allowed_tools:
             raise ToolError('Tool not found')
-        return await call_next(context)
+        if not name.startswith('ferret_'):
+            return await call_next(context)
+        try:
+            # Bound queueing; a timed-out waiter has NOT called Ferret.
+            async with asyncio.timeout(45):
+                await self._ferret_lock.acquire()
+        except TimeoutError:
+            raise ToolError('Ferret busy; this operation has not started. Retry later.') from None
+
+        async def run():
+            try:
+                return await call_next(context)
+            except Exception as exc:
+                # Tool name and exception class only. Never log arguments,
+                # signed photo URLs, credentials or upstream response bodies.
+                logging.getLogger(__name__).warning(
+                    'Ferret call failed: %s (%s)', name, type(exc).__name__)
+                raise
+
+        try:
+            task = asyncio.create_task(run())
+        except BaseException:
+            self._ferret_lock.release()
+            raise
+        self._ferret_tasks.add(task)
+
+        def completed(done):
+            self._ferret_tasks.discard(done)
+            self._ferret_lock.release()
+            # Retrieve errors even when the caller disconnected.
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(completed)
+        # A cancelled caller must not release the gate while an upstream
+        # write (including a synchronous photo worker) is still in flight.
+        # Do not automatically replay mutations: their outcome may be unknown.
+        return await asyncio.shield(task)
 
     async def on_read_resource(self, context, call_next):
         raise ToolError('Resources are disabled')
